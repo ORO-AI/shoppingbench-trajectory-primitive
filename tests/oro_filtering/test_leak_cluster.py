@@ -1,3 +1,5 @@
+import pytest
+
 from oro_filtering.leak_cluster import build_cluster_id, extract_recommended_product_ids, title_fingerprint
 
 
@@ -84,3 +86,48 @@ def test_holdout_cluster_expansion_drops_mutation():
     dropped_pids = {r["problem_id"] for r in dropped}
     assert "mutation" not in train_pids
     assert "mutation" in dropped_pids or "mutation" in eval_pids
+
+
+_BLANK_PROBLEM_IDS = [{"problem_id": ""}, {}, {"problem_id": None}]
+
+
+@pytest.mark.parametrize("blank", _BLANK_PROBLEM_IDS, ids=["empty", "missing", "none"])
+def test_holdout_blank_problem_id_is_never_an_eval_seed(blank):
+    from oro_filtering.leak_cluster import split_by_holdout
+    valid = [{"problem_id": f"p{i}", "problem_query": f"valid {i}", "steps": []} for i in range(9)]
+    blanks = [{**blank, "problem_query": f"blank {i}", "steps": []} for i in range(2)]
+    rows = valid + blanks
+    for seed in range(50):
+        train, eval_, dropped = split_by_holdout(rows, holdout_fraction=0.2, seed=seed)
+        # "" must not count toward the eval-seed pool: 9 distinct ids * 0.2 -> exactly 1 eval problem.
+        assert len(eval_) == 1, seed
+        assert all(r.get("problem_id") for r in eval_), seed
+        assert all(b in train for b in blanks), seed
+        assert dropped == [], seed
+
+
+def test_holdout_blank_problem_id_sharing_cluster_with_eval_seed_is_dropped():
+    from oro_filtering.leak_cluster import split_by_holdout
+    rec = lambda pids: [{"tool_calls": [{"name": "recommend_product", "parameters": {"product_ids": pids}}]}]
+    rows = [
+        {"problem_id": "eval_seed", "problem_query": "anchor", "steps": rec("999")},
+        {"problem_id": "", "problem_query": "anchor rephrased", "steps": rec("999")},
+        {"problem_id": "other", "problem_query": "unrelated", "steps": rec("111")},
+    ]
+    seen_eval_seed_in_eval = False
+    for seed in range(50):
+        train, eval_, dropped = split_by_holdout(rows, holdout_fraction=0.34, seed=seed)
+        assert rows[1] not in eval_, seed
+        if rows[0] in eval_:
+            seen_eval_seed_in_eval = True
+            assert rows[1] in dropped, seed
+        else:
+            assert rows[1] in train, seed
+    assert seen_eval_seed_in_eval
+
+
+def test_holdout_all_blank_problem_ids_route_to_train():
+    from oro_filtering.leak_cluster import split_by_holdout
+    rows = [{"problem_id": "", "problem_query": f"q{i}", "steps": []} for i in range(3)] + [{"problem_query": "q"}]
+    train, eval_, dropped = split_by_holdout(rows, seed=1)
+    assert (train, eval_, dropped) == (rows, [], [])

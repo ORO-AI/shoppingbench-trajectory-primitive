@@ -89,7 +89,10 @@ def split_by_holdout(
     rng = random.Random(seed)
     by_pid: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
-        by_pid[row.get("problem_id", "")].append(row)
+        # Blank/missing/None problem_ids are cluster-blank (same truthiness test as
+        # build_cluster_id): never an eval seed, so exclude them from the seed pool.
+        if row.get("problem_id"):
+            by_pid[row["problem_id"]].append(row)
     distinct_pids = sorted(by_pid.keys())
     rng.shuffle(distinct_pids)
     n_eval_pids = max(1, int(len(distinct_pids) * holdout_fraction))
